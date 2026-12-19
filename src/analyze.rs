@@ -23,6 +23,8 @@ mod importance;
 mod inter;
 mod intra;
 mod standard;
+#[cfg(test)]
+mod tests;
 
 #[cfg(feature = "bench-internals")]
 pub use self::{
@@ -335,7 +337,10 @@ impl<T: Pixel> SceneChangeDetector<T> {
                 result.backward_adjusted_cost = adjusted_cost;
             }
             if !self.score_deque.is_empty() {
-                for i in 0..cmp::min(self.deque_offset, self.score_deque.len()) {
+                // Leave out the frame at exactly deque_offset: a change that far
+                // ahead is longer than a flash, which adaptive_scenecut checks for
+                // ("scenecut before flash"). Adjusting by it would cancel that cut.
+                for i in 0..cmp::min(self.deque_offset.saturating_sub(1), self.score_deque.len()) {
                     let adjusted_cost = self.score_deque[i].inter_cost - result.inter_cost;
                     if i == 0 || adjusted_cost < self.score_deque[i].forward_adjusted_cost {
                         self.score_deque[i].forward_adjusted_cost = adjusted_cost;
