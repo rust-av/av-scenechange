@@ -22,16 +22,23 @@ mod fast;
 mod importance;
 mod inter;
 mod intra;
+mod similarity;
 mod standard;
+#[cfg(test)]
+mod tests;
 
 #[cfg(feature = "bench-internals")]
 pub use self::{
-    importance::estimate_importance_block_difference, inter::estimate_inter_costs,
+    importance::{estimate_importance_block_difference, importance_block_sums},
+    inter::estimate_inter_costs,
     intra::estimate_intra_costs,
 };
 
 /// Experiments have determined this to be an optimal threshold
 const IMP_BLOCK_DIFF_THRESHOLD: f64 = 7.0;
+
+/// Number of past frames a scenecut is compared against.
+const BACKWARD_FRAMES: usize = 5;
 
 /// Fast integer division where divisor is a nonzero power of 2
 pub(crate) fn fast_idiv(n: usize, d: NonZeroUsize) -> usize {
@@ -106,6 +113,10 @@ pub struct SceneChangeDetector<T: Pixel> {
     temp_plane: Option<Plane<T>>,
     /// Buffer for `FrameMEStats` for cost scenecut
     frame_me_stats_buffer: Option<RefMEStats>,
+    /// Importance block sums of the last frame.
+    block_sums: Vec<i64>,
+    /// Brightness layout of the last two frames, newest first.
+    brightness_history: [Vec<f64>; 2],
 
     /// Calculated intra costs for each input frame.
     /// These can be cached for reuse by advanced API users.
@@ -169,6 +180,8 @@ impl<T: Pixel> SceneChangeDetector<T> {
             resolution,
             temp_plane: None,
             frame_me_stats_buffer: None,
+            block_sums: Vec::new(),
+            brightness_history: Default::default(),
             intra_costs: None,
         }
     }
@@ -259,7 +272,7 @@ impl<T: Pixel> SceneChangeDetector<T> {
 
         // Keep score deque of 5 backward frames
         // and forward frames of length of lookahead offset
-        if self.score_deque.len() > 5 + self.lookahead_offset {
+        if self.score_deque.len() > BACKWARD_FRAMES + self.lookahead_offset {
             self.score_deque.pop();
         }
 
@@ -376,6 +389,15 @@ impl<T: Pixel> SceneChangeDetector<T> {
             return (false, score);
         }
 
+        // Constant motion keeps the inter cost high over several frames, while a cut
+        // also stands out from the frames before it in one of the two costs.
+        if self.scene_detection_mode == SceneDetectionSpeed::Standard
+            && score.inter_cost - self.previous_median(|result| result.inter_cost) < score.threshold
+            && score.imp_block_cost < 2.0 * self.previous_median(|result| result.imp_block_cost)
+        {
+            return (false, score);
+        }
+
         let cost = score.forward_adjusted_cost;
         if cost >= score.threshold {
             let back_deque = &self.score_deque[self.deque_offset + 1..];
@@ -418,6 +440,19 @@ impl<T: Pixel> SceneChangeDetector<T> {
         }
 
         (cost >= score.threshold, score)
+    }
+
+    /// Median cost of the frames before the current one.
+    fn previous_median(&self, cost: impl Fn(&ScenecutResult) -> f64) -> f64 {
+        let mut costs = [0.0; BACKWARD_FRAMES];
+        for (value, result) in costs
+            .iter_mut()
+            .zip(&self.score_deque[self.deque_offset + 1..])
+        {
+            *value = cost(result);
+        }
+        costs.sort_by(f64::total_cmp);
+        costs[BACKWARD_FRAMES / 2]
     }
 }
 

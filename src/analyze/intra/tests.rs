@@ -4,7 +4,8 @@ use aligned::Aligned;
 use cfg_if::cfg_if;
 use v_frame::{chroma::ChromaSubsampling, frame::FrameBuilder, pixel::Pixel, plane::Plane};
 
-use super::{IntraEdge, IntraEdgeBuffer, MAX_TX_SIZE};
+use super::{IntraEdge, IntraEdgeBuffer, MAX_TX_SIZE, estimate_intra_costs};
+use crate::analyze::tests::{frame, scene};
 use crate::data::{
     block::TxSize,
     pixel_from_u16,
@@ -362,4 +363,13 @@ fn predict_dc_intra_u16_cases() {
     for case in cases {
         assert_dc_intra_case(&case);
     }
+}
+
+#[test]
+fn estimate_intra_costs_ignores_brightness() {
+    let costs = |offset| {
+        let frame = frame::<u8>(512, 288, 8, |x, y| offset + scene(1)(x, y) / 4);
+        estimate_intra_costs(&mut frame.y_plane.clone(), &frame, 8)
+    };
+    assert_eq!(costs(0)[1..], costs(100)[1..]);
 }

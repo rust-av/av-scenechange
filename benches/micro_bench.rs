@@ -12,7 +12,7 @@ use av_decoders::{Decoder, Y4mDecoder};
 use av_scenechange::{
     _bench_internals::{
         Fixed, FrameMEStats, estimate_importance_block_difference, estimate_inter_costs,
-        estimate_intra_costs,
+        estimate_intra_costs, importance_block_sums,
     },
     Rational32,
 };
@@ -143,7 +143,10 @@ fn bench_importance_block_diff_8bit(c: &mut Criterion) {
     let data = decode_test_data::<u8>(TEST_FILE);
     c.bench_function("estimate_importance_block_difference 8-bit", |b| {
         b.iter(|| {
-            estimate_importance_block_difference(black_box(&data.frame2), black_box(&data.frame1));
+            estimate_importance_block_difference(
+                &importance_block_sums(black_box(&data.frame2)),
+                &importance_block_sums(black_box(&data.frame1)),
+            );
         });
     });
 }
@@ -152,7 +155,10 @@ fn bench_importance_block_diff_10bit(c: &mut Criterion) {
     let data = decode_test_data::<u16>(HBD_TEST_FILE);
     c.bench_function("estimate_importance_block_difference 10-bit", |b| {
         b.iter(|| {
-            estimate_importance_block_difference(black_box(&data.frame2), black_box(&data.frame1));
+            estimate_importance_block_difference(
+                &importance_block_sums(black_box(&data.frame2)),
+                &importance_block_sums(black_box(&data.frame1)),
+            );
         });
     });
 }
