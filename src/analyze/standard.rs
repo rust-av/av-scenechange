@@ -5,12 +5,24 @@ use v_frame::{frame::Frame, pixel::Pixel};
 use super::{SceneChangeDetector, ScenecutResult};
 use crate::{
     analyze::{
-        importance::estimate_importance_block_difference, inter::estimate_inter_costs,
+        importance::{
+            IMPORTANCE_BLOCK_SIZE, estimate_importance_block_difference, importance_block_sums,
+        },
+        inter::estimate_inter_costs,
         intra::estimate_intra_costs,
+        similarity::estimate_layout_similarity,
     },
     data::motion::FrameMEStats,
     math::Fixed,
 };
+
+/// Upper limit for the threshold, in 8-bit luma levels. Highly detailed frames
+/// would otherwise need a cost that even an unrelated frame doesn't reach.
+const MAX_THRESHOLD: f64 = 140.0;
+
+/// The threshold rises once less than this share of the brightness layout has
+/// changed.
+const LAYOUT_CHANGE: f64 = 0.3;
 
 impl<T: Pixel> SceneChangeDetector<T> {
     /// Run a comparison between two frames to determine if they qualify for a
@@ -32,6 +44,7 @@ impl<T: Pixel> SceneChangeDetector<T> {
         let mut intra_cost = 0.0;
         let mut mv_inter_cost = 0.0;
         let mut imp_block_cost = 0.0;
+        let mut similarity = 0.0;
 
         let cols = 2 * self.resolution.0.align_power_of_two_and_shift(3);
         let rows = 2 * self.resolution.1.align_power_of_two_and_shift(3);
@@ -70,17 +83,25 @@ impl<T: Pixel> SceneChangeDetector<T> {
                 );
             });
             s.spawn(|_| {
-                imp_block_cost = estimate_importance_block_difference(frame2, frame1);
+                if self.block_sums.is_empty() {
+                    self.block_sums = importance_block_sums(frame1);
+                }
+                let sums = importance_block_sums(frame2);
+                imp_block_cost = estimate_importance_block_difference(&sums, &self.block_sums);
+                similarity = estimate_layout_similarity(
+                    &sums,
+                    &self.block_sums,
+                    &mut self.brightness_history,
+                    self.resolution.0 / IMPORTANCE_BLOCK_SIZE,
+                    self.bit_depth,
+                );
+                self.block_sums = sums;
             });
         });
 
-        // `BIAS` determines how likely we are
-        // to choose a keyframe, between 0.0-1.0.
-        // Higher values mean we are more likely to choose a keyframe.
-        // This value was chosen based on trials using the new
-        // adaptive scenecut code.
-        const BIAS: f64 = 0.7;
-        let threshold = intra_cost * (1.0 - BIAS);
+        let max_threshold = MAX_THRESHOLD * f64::from(1u32 << (self.bit_depth - 8));
+        let threshold =
+            intra_cost.min(max_threshold) * (LAYOUT_CHANGE / (1.0 - similarity).max(1e-3)).max(1.0);
 
         ScenecutResult {
             inter_cost: mv_inter_cost,

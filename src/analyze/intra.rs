@@ -24,7 +24,6 @@ use crate::data::{
     satd::get_satd,
     slice_assume_init_mut,
     superblock::MI_SIZE_LOG2,
-    tile::TileRect,
 };
 
 pub const BLOCK_TO_PLANE_SHIFT: usize = MI_SIZE_LOG2;
@@ -69,33 +68,21 @@ pub fn estimate_intra_costs<T: Pixel>(
                 bit_depth,
             );
 
-            let mut plane_after_prediction_region =
-                plane_after_prediction.region_mut(Area::Rect(Rect {
-                    x: (x * IMPORTANCE_BLOCK_SIZE) as isize,
-                    y: (y * IMPORTANCE_BLOCK_SIZE) as isize,
-                    width: IMPORTANCE_BLOCK_SIZE,
-                    height: IMPORTANCE_BLOCK_SIZE,
-                }));
-
+            // All predictions share one block, so they stay in the CPU cache.
+            let block = Area::Rect(Rect {
+                x: 0,
+                y: 0,
+                width: IMPORTANCE_BLOCK_SIZE,
+                height: IMPORTANCE_BLOCK_SIZE,
+            });
             predict_dc_intra(
-                TileRect {
-                    x: x * IMPORTANCE_BLOCK_SIZE,
-                    y: y * IMPORTANCE_BLOCK_SIZE,
-                    width: IMPORTANCE_BLOCK_SIZE,
-                    height: IMPORTANCE_BLOCK_SIZE,
-                },
-                &mut plane_after_prediction_region,
+                PredictionVariant::new(x, y),
+                &mut plane_after_prediction.region_mut(block),
                 tx_size,
                 bit_depth,
                 &edge_buf,
             );
-
-            let plane_after_prediction_region = plane_after_prediction.region(Area::Rect(Rect {
-                x: (x * IMPORTANCE_BLOCK_SIZE) as isize,
-                y: (y * IMPORTANCE_BLOCK_SIZE) as isize,
-                width: IMPORTANCE_BLOCK_SIZE,
-                height: IMPORTANCE_BLOCK_SIZE,
-            }));
+            let plane_after_prediction_region = plane_after_prediction.region(block);
 
             let intra_cost = get_satd(
                 &plane_org,
@@ -224,24 +211,12 @@ pub fn get_intra_edges<'a, T: Pixel>(
 }
 
 pub fn predict_dc_intra<T: Pixel>(
-    tile_rect: TileRect,
+    variant: PredictionVariant,
     dst: &mut PlaneRegionMut<'_, T>,
     tx_size: TxSize,
     bit_depth: usize,
     edge_buf: &IntraEdge<T>,
 ) {
-    let &Rect {
-        x: frame_x,
-        y: frame_y,
-        ..
-    } = dst.rect();
-    debug_assert!(frame_x >= 0 && frame_y >= 0);
-    // x and y are expressed relative to the tile
-    let x = frame_x as usize - tile_rect.x;
-    let y = frame_y as usize - tile_rect.y;
-
-    let variant = PredictionVariant::new(x, y);
-
     cfg_if! {
         if #[cfg(asm_x86_64)] {
             // There is currently a crash in the HBD ASM when the `dst` width is not mod 8.
