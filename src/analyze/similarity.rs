@@ -12,6 +12,10 @@ const GRID_ROWS: usize = 36;
 /// structure rather than noise in a flat frame.
 const MIN_DEVIATION: f64 = 2.0;
 
+/// Black in both frames up to this level, in 8-bit luma levels. Limited range
+/// video has black at 16.
+const BLACK: f64 = 17.0;
+
 /// Largest deviation from an exact mix of its neighbors for a blended frame.
 const MAX_BLEND_ERROR: f64 = 0.25;
 
@@ -86,16 +90,20 @@ fn brightness_grid(sums: &[i64], block_cols: usize, bit_depth: usize) -> Vec<f64
         .collect()
 }
 
-/// Pearson correlation, or 0.0 if one side has no structure to compare.
+/// Pearson correlation of the cells that aren't black in both frames, such as
+/// black bars, or 0.0 if one side has no structure to compare.
 fn correlation(a: &[f64], b: &[f64]) -> f64 {
+    let (a, b): (Vec<_>, Vec<_>) = a.iter().zip(b).filter(|(a, b)| a.max(**b) > BLACK).unzip();
+    let count = a.len().max(1) as f64;
+    let mean = |cells: &[f64]| cells.iter().sum::<f64>() / count;
     let covariance = |a: &[f64], b: &[f64]| {
         let products = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-        products - a.iter().sum::<f64>() * b.iter().sum::<f64>() / a.len() as f64
+        mean(a).mul_add(-mean(b), products / count)
     };
 
-    let deviation = (covariance(a, a) * covariance(b, b)).sqrt();
+    let deviation = (covariance(&a, &a) * covariance(&b, &b)).sqrt();
     if deviation >= MIN_DEVIATION {
-        covariance(a, b) / deviation
+        covariance(&a, &b) / deviation
     } else {
         0.0
     }

@@ -39,13 +39,13 @@ pub(super) fn scene(seed: u32) -> impl Fn(usize, usize) -> usize {
     }
 }
 
-fn detector() -> SceneChangeDetector<u8> {
+fn detector(lookahead_distance: usize) -> SceneChangeDetector<u8> {
     SceneChangeDetector::new(
         (1024, 576),
         8,
         Rational32::new(24, 1),
         ChromaSubsampling::Monochrome,
-        5,
+        lookahead_distance,
         SceneDetectionSpeed::Standard,
         1,
         usize::MAX,
@@ -53,10 +53,17 @@ fn detector() -> SceneChangeDetector<u8> {
 }
 
 fn detect_cuts(frames: usize, luma: impl Fn(usize, usize, usize) -> usize) -> Vec<usize> {
+    detect_cuts_with(detector(5), frames, luma)
+}
+
+fn detect_cuts_with(
+    mut detector: SceneChangeDetector<u8>,
+    frames: usize,
+    luma: impl Fn(usize, usize, usize) -> usize,
+) -> Vec<usize> {
     let frames: Vec<_> = (0..frames)
         .map(|n| Arc::new(frame::<u8>(1024, 576, 8, |x, y| luma(n, x, y))))
         .collect();
-    let mut detector = detector();
 
     let mut cuts = vec![0];
     for n in 1..frames.len() {
@@ -90,6 +97,60 @@ fn ignores_the_end_of_a_pan() {
 }
 
 #[test]
+fn ignores_the_end_of_a_pan_without_flash_detection() {
+    let cuts = detect_cuts_with(detector(0), 30, |n, x, y| scene(1)(x + n.min(15), y));
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn ignores_the_end_of_a_short_pan_at_the_start() {
+    let cuts = detect_cuts(30, |n, x, y| scene(1)(x + n.min(3), y));
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn detects_early_cuts_without_flash_detection() {
+    for cut in 1..=8 {
+        let cuts = detect_cuts_with(
+            detector(0),
+            20,
+            |n, x, y| {
+                if n < cut { 16 } else { scene(1)(x, y) }
+            },
+        );
+        assert_eq!(cuts, [0, cut]);
+    }
+}
+
+#[test]
+fn detects_a_cut_to_near_black_with_flicker() {
+    let cuts = detect_cuts(30, |n, x, y| match n {
+        0..15 => scene(1)(x, y),
+        15..17 => 17,
+        _ => 16,
+    });
+    assert_eq!(cuts, [0, 15]);
+}
+
+#[test]
+fn detects_a_cut_between_black_bars() {
+    let cuts = detect_cuts(30, |n, x, y| {
+        if (5..31).contains(&y) {
+            60 + scene((n / 15) as u32)(x, y) / 2
+        } else {
+            16
+        }
+    });
+    assert_eq!(cuts, [0, 15]);
+}
+
+#[test]
+fn detects_a_cut_between_nearly_flat_frames() {
+    let cuts = detect_cuts(30, |n, _, y| if n < 15 { 16 } else { 30 } + y / 4 % 2);
+    assert_eq!(cuts, [0, 15]);
+}
+
+#[test]
 fn detects_a_cut_with_a_blended_frame() {
     let cuts = detect_cuts(30, |n, x, y| {
         let (old, new) = (scene(1)(x, y), scene(2)(x, y));
@@ -111,7 +172,7 @@ fn detects_a_cut_from_motion_to_a_calm_scene() {
         forward_adjusted_cost,
         threshold: 140.0,
     };
-    let mut detector = detector();
+    let mut detector = detector(5);
     detector.score_deque = [
         vec![score(500.0, 8.0, 0.0); 5],
         vec![score(1100.0, 70.0, 600.0)],

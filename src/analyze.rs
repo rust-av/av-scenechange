@@ -234,15 +234,11 @@ impl<T: Pixel> SceneChangeDetector<T> {
 
         // Initialization of score deque
         // based on frame set length
-        if self.deque_offset > 0
-            && frame_set.len() > self.deque_offset + 1
-            && self.score_deque.is_empty()
-        {
+        if self.score_deque.is_empty() {
+            if self.deque_offset == 0 || frame_set.len() <= self.deque_offset + 1 {
+                self.deque_offset = frame_set.len() - 2;
+            }
             self.initialize_score_deque(frame_set, input_frameno, self.deque_offset);
-        } else if self.score_deque.is_empty() {
-            self.initialize_score_deque(frame_set, input_frameno, frame_set.len() - 1);
-
-            self.deque_offset = frame_set.len() - 2;
         }
         // Running single frame comparison and adding it to deque
         // Decrease deque offset if there is no new frames
@@ -272,7 +268,11 @@ impl<T: Pixel> SceneChangeDetector<T> {
 
         // Keep score deque of 5 backward frames
         // and forward frames of length of lookahead offset
-        if self.score_deque.len() > BACKWARD_FRAMES + self.lookahead_offset {
+        let forward_frames = match self.scene_detection_mode {
+            SceneDetectionSpeed::Standard => self.deque_offset,
+            _ => self.lookahead_offset,
+        };
+        if self.score_deque.len() > BACKWARD_FRAMES + forward_frames {
             self.score_deque.pop();
         }
 
@@ -442,17 +442,15 @@ impl<T: Pixel> SceneChangeDetector<T> {
         (cost >= score.threshold, score)
     }
 
-    /// Median cost of the frames before the current one.
+    /// Median cost of up to five frames before the current one, or 0.0 if there
+    /// are none.
     fn previous_median(&self, cost: impl Fn(&ScenecutResult) -> f64) -> f64 {
-        let mut costs = [0.0; BACKWARD_FRAMES];
-        for (value, result) in costs
-            .iter_mut()
-            .zip(&self.score_deque[self.deque_offset + 1..])
-        {
-            *value = cost(result);
-        }
+        let mut costs: Vec<_> = self.score_deque[self.deque_offset + 1..]
+            .iter()
+            .map(cost)
+            .collect();
         costs.sort_by(f64::total_cmp);
-        costs[BACKWARD_FRAMES / 2]
+        costs.get(costs.len() / 2).copied().unwrap_or(0.0)
     }
 }
 

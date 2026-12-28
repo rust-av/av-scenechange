@@ -20,9 +20,13 @@ use crate::{
 /// would otherwise need a cost that even an unrelated frame doesn't reach.
 const MAX_THRESHOLD: f64 = 140.0;
 
+/// Lower limit for the threshold, in 8-bit luma levels. A flat frame has almost
+/// no intra cost, and a brightness change by one level costs 8.
+const MIN_THRESHOLD: f64 = 10.0;
+
 /// The threshold rises once less than this share of the brightness layout has
 /// changed.
-const LAYOUT_CHANGE: f64 = 0.3;
+const LAYOUT_CHANGE: f64 = 0.35;
 
 impl<T: Pixel> SceneChangeDetector<T> {
     /// Run a comparison between two frames to determine if they qualify for a
@@ -99,9 +103,9 @@ impl<T: Pixel> SceneChangeDetector<T> {
             });
         });
 
-        let max_threshold = MAX_THRESHOLD * f64::from(1u32 << (self.bit_depth - 8));
-        let threshold =
-            intra_cost.min(max_threshold) * (LAYOUT_CHANGE / (1.0 - similarity).max(1e-3)).max(1.0);
+        let scale = f64::from(1u32 << (self.bit_depth - 8));
+        let threshold = intra_cost.clamp(MIN_THRESHOLD * scale, MAX_THRESHOLD * scale)
+            * (LAYOUT_CHANGE / (1.0 - similarity).max(1e-3)).max(1.0);
 
         ScenecutResult {
             inter_cost: mv_inter_cost,
