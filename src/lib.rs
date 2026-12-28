@@ -249,7 +249,7 @@ pub fn detect_scene_changes<T: Pixel>(
     };
 
     let mut produced = 0usize;
-    while frame_limit.map_or_else(|| true, |limit| produced < limit) {
+    while frame_limit.is_none_or(|limit| produced < limit) {
         #[cfg(feature = "tracing")]
         let span = tracing::span!(tracing::Level::INFO, "read_video_frame");
         #[cfg(feature = "tracing")]
