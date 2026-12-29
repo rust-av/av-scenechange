@@ -18,6 +18,7 @@ pub mod _bench_internals {
     pub use crate::{
         analyze::{
             estimate_importance_block_difference, estimate_inter_costs, estimate_intra_costs,
+            importance_block_sums,
         },
         data::FrameMEStats,
         math::Fixed,

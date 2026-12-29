@@ -1,8 +1,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use cfg_if::cfg_if;
 use v_frame::{frame::Frame, pixel::Pixel, plane::Plane};
 
@@ -19,33 +17,31 @@ pub const IMP_BLOCK_SIZE_IN_MV_UNITS: i64 =
 #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
 #[doc(hidden)]
 #[allow(clippy::missing_inline_in_public_items, clippy::must_use_candidate)]
-pub fn estimate_importance_block_difference<T: Pixel>(
-    frame: &Arc<Frame<T>>,
-    ref_frame: &Arc<Frame<T>>,
-) -> f64 {
-    let plane_org = &frame.y_plane;
-    let plane_ref = &ref_frame.y_plane;
-    let h_in_imp_b = plane_org.height() / IMPORTANCE_BLOCK_SIZE;
-    let w_in_imp_b = plane_org.width() / IMPORTANCE_BLOCK_SIZE;
+pub fn estimate_importance_block_difference(sums: &[i64], ref_sums: &[i64]) -> f64 {
+    let count = (IMPORTANCE_BLOCK_SIZE * IMPORTANCE_BLOCK_SIZE) as i64;
+    let imp_block_costs: u64 = sums
+        .iter()
+        .zip(ref_sums)
+        .map(|(sum, ref_sum)| ((sum + count / 2) / count).abs_diff((ref_sum + count / 2) / count))
+        .sum();
 
-    let mut imp_block_costs = 0;
+    imp_block_costs as f64 / sums.len() as f64
+}
 
-    (0..h_in_imp_b).for_each(|y| {
-        (0..w_in_imp_b).for_each(|x| {
-            let histogram_org_sum = sum_8x8_block(plane_org, x, y);
-            let histogram_ref_sum = sum_8x8_block(plane_ref, x, y);
+/// Luma sums of all importance blocks, row by row.
+#[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+#[doc(hidden)]
+#[allow(clippy::missing_inline_in_public_items, clippy::must_use_candidate)]
+pub fn importance_block_sums<T: Pixel>(frame: &Frame<T>) -> Vec<i64> {
+    let plane = &frame.y_plane;
+    let h_in_imp_b = plane.height() / IMPORTANCE_BLOCK_SIZE;
+    let w_in_imp_b = plane.width() / IMPORTANCE_BLOCK_SIZE;
 
-            let count = (IMPORTANCE_BLOCK_SIZE * IMPORTANCE_BLOCK_SIZE) as i64;
-
-            let mean = (((histogram_org_sum + count / 2) / count)
-                - ((histogram_ref_sum + count / 2) / count))
-                .abs();
-
-            imp_block_costs += mean as u64;
-        });
-    });
-
-    imp_block_costs as f64 / (w_in_imp_b * h_in_imp_b) as f64
+    let mut sums = Vec::with_capacity(w_in_imp_b * h_in_imp_b);
+    for y in 0..h_in_imp_b {
+        sums.extend((0..w_in_imp_b).map(|x| sum_8x8_block(plane, x, y)));
+    }
+    sums
 }
 
 fn sum_8x8_block<T: Pixel>(plane: &Plane<T>, x: usize, y: usize) -> i64 {
