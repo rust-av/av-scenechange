@@ -89,7 +89,7 @@ fn elevated_bars_do_not_match_unrelated_10_bit_frames() {
 fn retains_dark_interior_and_one_sided_edge_detail() {
     let first = [[18; 4], [24, 28, 24, 28], [18; 4], [24, 28, 24, 28]];
     let second = [
-        [21, 18, 18, 18],
+        [20, 18, 18, 18],
         [28, 24, 28, 24],
         [18; 4],
         [28, 24, 28, 24],

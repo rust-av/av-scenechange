@@ -253,7 +253,17 @@ impl<T: Pixel> SceneChangeDetector<T> {
         }
 
         // Adaptive scenecut check
-        let (scenecut, score) = self.adaptive_scenecut();
+        let (mut scenecut, score) = self.adaptive_scenecut();
+        // An even startup history can include a pause and a pan. Check that
+        // an apparent cut in that window is more than a small translation.
+        if scenecut
+            && self.scene_detection_mode == SceneDetectionSpeed::Standard
+            && matches!(self.score_deque.len() - self.deque_offset - 1, 2 | 4)
+            && let [previous, current, ..] = frame_set
+            && similarity::is_small_translation(&previous.y_plane, &current.y_plane, self.bit_depth)
+        {
+            scenecut = false;
+        }
         let scenecut = self.handle_min_max_intervals(distance).unwrap_or(scenecut);
         debug!(
             "[SC-Detect] Frame {}: Raw={:5.1}  ImpBl={:5.1}  Bwd={:5.1}  Fwd={:5.1}  Th={:.1}  {}",

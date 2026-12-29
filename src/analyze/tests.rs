@@ -119,6 +119,15 @@ fn detects_an_early_cut_after_one_motion_sample() {
 }
 
 #[test]
+fn ignores_the_end_of_a_short_pan_after_a_pause() {
+    let cuts = detect_cuts(24, |n, x, y| {
+        let offset = n.saturating_sub(1).min(2);
+        scene(1)(x + offset, y)
+    });
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
 fn detects_early_cuts_without_flash_detection() {
     for cut in 1..=8 {
         let cuts = detect_cuts_with(
@@ -154,6 +163,22 @@ fn detects_a_cut_between_black_bars() {
         });
         assert_eq!(cuts, [0, 15], "bar luma {bar_luma}");
     }
+}
+
+#[test]
+fn dark_edge_texture_preserves_layout_through_a_light_change() {
+    let cuts = detect_cuts(30, |n, x, y| {
+        if (5..31).contains(&y) {
+            if n < 15 { 40 } else { 52 }
+        } else if x.is_multiple_of(2) {
+            16
+        } else if n < 15 {
+            18
+        } else {
+            19
+        }
+    });
+    assert_eq!(cuts, [0]);
 }
 
 #[test]

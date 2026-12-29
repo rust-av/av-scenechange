@@ -3,7 +3,10 @@ mod tests;
 
 use std::mem;
 
+use v_frame::{pixel::Pixel, plane::Plane};
+
 use super::importance::IMPORTANCE_BLOCK_SIZE;
+use crate::data::{pixel_as_u32, plane::AsRegion};
 
 const GRID_COLS: usize = 64;
 const GRID_ROWS: usize = 36;
@@ -18,6 +21,8 @@ const BLACK: f64 = 17.0;
 
 /// Allow slightly raised black levels only in shared letterbox rows.
 const LETTERBOX_BLACK: f64 = 20.0;
+/// Keep visible row detail even when every cell is below `LETTERBOX_BLACK`.
+const LETTERBOX_SPREAD: f64 = 1.0;
 
 /// Largest deviation from an exact mix of its neighbors for a blended frame.
 const MAX_BLEND_ERROR: f64 = 0.25;
@@ -50,6 +55,47 @@ pub(super) fn estimate_layout_similarity(
     *last = cur;
 
     similarity
+}
+
+/// Whether a short shift leaves nearly identical pixels in the overlap.
+pub(super) fn is_small_translation<T: Pixel>(
+    before: &Plane<T>,
+    after: &Plane<T>,
+    bit_depth: usize,
+) -> bool {
+    // ponytail: Use a bounded full-pixel check for startup candidates. Wider
+    // or subpixel searches would need a dedicated motion estimator.
+    const MAX_SHIFT: isize = 16;
+    let width = before.width();
+    let height = before.height();
+    if width != after.width()
+        || height != after.height()
+        || width.min(height) < 2 * MAX_SHIFT as usize
+    {
+        return false;
+    }
+
+    let (before, after) = (before.as_region(), after.as_region());
+    let tolerance = 1 << (bit_depth - 8);
+    (-MAX_SHIFT..=MAX_SHIFT).any(|dy| {
+        let (before_y, after_y) = (dy.max(0) as usize, (-dy).max(0) as usize);
+        (-MAX_SHIFT..=MAX_SHIFT).any(|dx| {
+            let (before_x, after_x) = (dx.max(0) as usize, (-dx).max(0) as usize);
+            let agrees = |step| {
+                (0..height - dy.unsigned_abs()).step_by(step).all(|y| {
+                    let a = &before[y + before_y][before_x..];
+                    let b = &after[y + after_y][after_x..];
+                    a.iter()
+                        .zip(b)
+                        .take(width - dx.unsigned_abs())
+                        .step_by(step)
+                        .all(|(&a, &b)| pixel_as_u32(a).abs_diff(pixel_as_u32(b)) <= tolerance)
+                })
+            };
+            // Reject most shifts with sparse samples before checking every pixel.
+            (dx != 0 || dy != 0) && agrees(17) && agrees(1)
+        })
+    })
 }
 
 /// Whether `grid` is a mix of the frames around it. Deinterlacing and frame rate
@@ -93,6 +139,16 @@ fn brightness_grid(sums: &[i64], block_cols: usize, bit_depth: usize) -> Vec<f64
         .collect()
 }
 
+fn is_letterbox_row(row: &[f64]) -> bool {
+    let mut min = LETTERBOX_BLACK;
+    let mut max = 0.0_f64;
+    row.iter().all(|&luma| {
+        min = min.min(luma);
+        max = max.max(luma);
+        max <= LETTERBOX_BLACK && max - min <= LETTERBOX_SPREAD
+    })
+}
+
 /// Pearson correlation after excluding shared black cells and near-black
 /// letterbox rows, or 0.0 if one side has no structure to compare.
 fn correlation(a: &[f64], b: &[f64], cols: usize) -> f64 {
@@ -104,7 +160,7 @@ fn correlation(a: &[f64], b: &[f64], cols: usize) -> f64 {
         .chunks_exact(cols)
         .zip(b.chunks_exact(cols))
         .enumerate()
-        .filter(|&(_, (a, b))| a.iter().chain(b).any(|&luma| luma > LETTERBOX_BLACK));
+        .filter(|&(_, (a, b))| !is_letterbox_row(a) || !is_letterbox_row(b));
     let (a, b) = if let Some((first, _)) = picture_rows.next() {
         let last = picture_rows.next_back().map_or(first, |(row, _)| row);
         let picture = first * cols..(last + 1) * cols;
