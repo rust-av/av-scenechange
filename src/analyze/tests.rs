@@ -144,14 +144,16 @@ fn detects_a_cut_to_near_black_with_flicker() {
 
 #[test]
 fn detects_a_cut_between_black_bars() {
-    let cuts = detect_cuts(30, |n, x, y| {
-        if (5..31).contains(&y) {
-            60 + scene((n / 15) as u32)(x, y) / 2
-        } else {
-            16
-        }
-    });
-    assert_eq!(cuts, [0, 15]);
+    for bar_luma in [16, 18, 20] {
+        let cuts = detect_cuts(30, |n, x, y| {
+            if (5..31).contains(&y) {
+                60 + scene((n / 15) as u32)(x, y) / 2
+            } else {
+                bar_luma
+            }
+        });
+        assert_eq!(cuts, [0, 15], "bar luma {bar_luma}");
+    }
 }
 
 #[test]

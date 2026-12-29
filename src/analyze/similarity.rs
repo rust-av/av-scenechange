@@ -16,6 +16,9 @@ const MIN_DEVIATION: f64 = 2.0;
 /// video has black at 16.
 const BLACK: f64 = 17.0;
 
+/// Allow slightly raised black levels only in shared letterbox rows.
+const LETTERBOX_BLACK: f64 = 20.0;
+
 /// Largest deviation from an exact mix of its neighbors for a blended frame.
 const MAX_BLEND_ERROR: f64 = 0.25;
 
@@ -41,7 +44,7 @@ pub(super) fn estimate_layout_similarity(
         &*last
     };
 
-    let similarity = correlation(&cur, prev);
+    let similarity = correlation(&cur, prev, block_cols.min(GRID_COLS));
 
     mem::swap(last, earlier);
     *last = cur;
@@ -90,9 +93,27 @@ fn brightness_grid(sums: &[i64], block_cols: usize, bit_depth: usize) -> Vec<f64
         .collect()
 }
 
-/// Pearson correlation of the cells that aren't black in both frames, such as
-/// black bars, or 0.0 if one side has no structure to compare.
-fn correlation(a: &[f64], b: &[f64]) -> f64 {
+/// Pearson correlation after excluding shared black cells and near-black
+/// letterbox rows, or 0.0 if one side has no structure to compare.
+fn correlation(a: &[f64], b: &[f64], cols: usize) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+
+    let mut picture_rows = a
+        .chunks_exact(cols)
+        .zip(b.chunks_exact(cols))
+        .enumerate()
+        .filter(|&(_, (a, b))| a.iter().chain(b).any(|&luma| luma > LETTERBOX_BLACK));
+    let (a, b) = if let Some((first, _)) = picture_rows.next() {
+        let last = picture_rows.next_back().map_or(first, |(row, _)| row);
+        let picture = first * cols..(last + 1) * cols;
+        (&a[picture.clone()], &b[picture])
+    } else {
+        // Keep the whole grid when a dark picture has no distinct borders.
+        (a, b)
+    };
+
     let (a, b): (Vec<_>, Vec<_>) = a.iter().zip(b).filter(|(a, b)| a.max(**b) > BLACK).unzip();
     let count = a.len().max(1) as f64;
     let mean = |cells: &[f64]| cells.iter().sum::<f64>() / count;
