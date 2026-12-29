@@ -57,16 +57,7 @@ fn detect_cuts(frames: usize, luma: impl Fn(usize, usize, usize) -> usize) -> Ve
 }
 
 fn detect_cuts_with(
-    detector: SceneChangeDetector<u8>,
-    frames: usize,
-    luma: impl Fn(usize, usize, usize) -> usize,
-) -> Vec<usize> {
-    detect_cuts_with_window(detector, 5, frames, luma)
-}
-
-fn detect_cuts_with_window(
     mut detector: SceneChangeDetector<u8>,
-    lookahead: usize,
     frames: usize,
     luma: impl Fn(usize, usize, usize) -> usize,
 ) -> Vec<usize> {
@@ -76,7 +67,7 @@ fn detect_cuts_with_window(
 
     let mut cuts = vec![0];
     for n in 1..frames.len() {
-        let window: Vec<_> = frames[n - 1..].iter().take(lookahead + 2).collect();
+        let window: Vec<_> = frames[n - 1..].iter().take(7).collect();
         if detector
             .analyze_next_frame(&window, n, *cuts.last().unwrap())
             .0
@@ -251,8 +242,28 @@ fn detects_a_cut_before_a_longer_segment() {
 
 #[test]
 fn detects_hard_cuts_with_one_frame_lookahead() {
-    let cuts = detect_cuts_with_window(detector(1), 1, 36, |n, _, _| {
-        if (12..24).contains(&n) { 255 } else { 0 }
-    });
-    assert_eq!(cuts, [0, 12, 24]);
+    use std::io::Cursor;
+
+    use av_decoders::DecoderImpl;
+
+    use crate::{Decoder, DetectionOptions, detect_scene_changes};
+
+    // Exercise the public API so the detector sees the actual one-frame
+    // lookahead window, including the shorter window at end of input.
+    let mut clip = b"YUV4MPEG2 W64 H64 F30:1 Ip C420jpeg\n".to_vec();
+    for n in 0..36 {
+        clip.extend_from_slice(b"FRAME\n");
+        let luma = if (12..24).contains(&n) { 255 } else { 0 };
+        clip.extend_from_slice(&[luma; 64 * 64]);
+        clip.extend_from_slice(&[128; 2 * 32 * 32]);
+    }
+    let input = y4m::decode(Box::new(Cursor::new(clip)) as Box<dyn std::io::Read>).unwrap();
+    let mut decoder = Decoder::from_decoder_impl(DecoderImpl::Y4m(input)).unwrap();
+    let opts = DetectionOptions {
+        lookahead_distance: 1,
+        ..DetectionOptions::default()
+    };
+    let result = detect_scene_changes::<u8>(&mut decoder, opts, None, None, None).unwrap();
+    assert_eq!(result.frame_count, 36);
+    assert_eq!(result.scene_changes, [0, 12, 24]);
 }
