@@ -450,7 +450,12 @@ impl<T: Pixel> SceneChangeDetector<T> {
             .map(cost)
             .collect();
         costs.sort_by(f64::total_cmp);
-        costs.get(costs.len() / 2).copied().unwrap_or(0.0)
+        let middle = costs.len() / 2;
+        match costs.get(middle) {
+            None => 0.0,
+            Some(&upper) if costs.len().is_multiple_of(2) => costs[middle - 1].midpoint(upper),
+            Some(&median) => median,
+        }
     }
 }
 

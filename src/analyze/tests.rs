@@ -109,6 +109,16 @@ fn ignores_the_end_of_a_short_pan_at_the_start() {
 }
 
 #[test]
+fn detects_an_early_cut_after_one_motion_sample() {
+    let cuts = detect_cuts(24, |n, x, y| match n {
+        0..=1 => scene(1)(x, y),
+        2 => scene(1)(x + 1, y),
+        _ => scene(2)(x, y),
+    });
+    assert_eq!(cuts, [0, 3]);
+}
+
+#[test]
 fn detects_early_cuts_without_flash_detection() {
     for cut in 1..=8 {
         let cuts = detect_cuts_with(
