@@ -99,6 +99,7 @@ macro_rules! plane_region_common {
         self.data
       }
 
+      #[allow(dead_code)]
       pub fn rect(&self) -> &Rect {
         &self.rect
       }

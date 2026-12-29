@@ -60,6 +60,54 @@ jobs:
       - name: Generate docs
         run: cargo doc --features binary,devel,tracing,serialize --no-deps
 
+  windows-arm64-build:
+    needs: [rustfmt]
+    # The locked find-msvc-tools can discover this image's Visual Studio 2022 Clang.
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust with the ARM64 target
+        run: |
+          rustup toolchain install --no-self-update --profile minimal stable
+          rustup target add --toolchain stable aarch64-pc-windows-msvc
+
+      - name: Build ARM64 assembly with default and preferred Clang drivers
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires `
+            Microsoft.VisualStudio.Component.VC.Tools.ARM64 `
+            Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath
+          if (!$vs) { throw 'Visual Studio with ARM64 tools and Clang is required' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch arm64 -HostArch amd64 -SkipAutomaticLocation
+
+          $selectors = @('CC', 'CC_aarch64-pc-windows-msvc', 'CC_aarch64_pc_windows_msvc',
+                         'HOST_CC', 'TARGET_CC', 'CC_PREFER_CLANG_CL_OVER_MSVC')
+          foreach ($selector in $selectors) {
+            Remove-Item -LiteralPath "Env:$selector" -ErrorAction SilentlyContinue
+          }
+          $env:CC_ENABLE_DEBUG_OUTPUT = '1'
+
+          function Assert-Arm64Build([string] $driver) {
+            $log = & cargo +stable build --locked --release --target aarch64-pc-windows-msvc -vv 2>&1
+            $code = $LASTEXITCODE
+            $log | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($log -match ('running:.*' + [regex]::Escape($driver) + '".*ipred\.S'))) {
+              throw "Expected a successful ARM64 build assembling ipred.S with $driver"
+            }
+          }
+
+          Assert-Arm64Build 'clang.exe'
+          $env:CC_PREFER_CLANG_CL_OVER_MSVC = '1'
+          Assert-Arm64Build 'clang-cl.exe'
+
   code-coverage:
     needs: [build]
     runs-on: ubuntu-latest

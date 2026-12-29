@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- feat: find more cuts in dark and HDR video and report fewer false cuts on constant motion (standard speed)
+- fix: intra costs no longer depend on the brightness of the frame
+- fix: find cuts in the first five frames with `--no-flash-detection`
+
 ## Version 0.25.0
 
 - feat: add `cancellation_token` to `detect_scene_changes`, to allow exiting scene detection early

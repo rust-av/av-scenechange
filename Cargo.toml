@@ -8,12 +8,12 @@ repository = "https://github.com/rust-av/av-scenechange"
 license = "MIT AND BSD-2-Clause AND ISC"
 build = "build.rs"
 include = [
-  "/src",
-  "Cargo.lock",
-  "Cargo.toml",
-  "LICENSE",
-  "README.md",
-  "build.rs",
+    "/src",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "build.rs",
 ]
 
 [[bin]]
@@ -191,6 +191,7 @@ transmute_undefined_repr = "warn"
 trivial_regex = "warn"
 trivially_copy_pass_by_ref = "warn"
 # Annoyances
+needless_range_loop = "allow"
 uninlined_format_args = "allow"
 unnecessary_box_returns = "warn"
 unnecessary_debug_formatting = "warn"

@@ -1,91 +1,258 @@
 #![allow(clippy::unwrap_used, reason = "allow in test files")]
 
-use std::sync::Arc;
-
-use num_rational::Rational32;
-use v_frame::{
-    chroma::ChromaSubsampling,
-    frame::{Frame, FrameBuilder},
-};
+use v_frame::frame::FrameBuilder;
 
 use super::*;
+use crate::data::pixel_from_u16;
 
-const LOOKAHEAD: usize = 5;
-
-fn flat_frame(value: u8) -> Arc<Frame<u8>> {
-    let mut frame = FrameBuilder::new(64, 64, ChromaSubsampling::Yuv420, 8)
-        .luma_padding_left(64)
-        .luma_padding_right(64)
-        .luma_padding_top(64)
-        .luma_padding_bottom(64)
-        .build::<u8>()
-        .unwrap();
-    frame.y_plane.data_mut().fill(value);
-    for plane in [&mut frame.u_plane, &mut frame.v_plane]
-        .into_iter()
-        .flatten()
-    {
-        plane.data_mut().fill(128);
+pub(super) fn frame<T: Pixel>(
+    width: usize,
+    height: usize,
+    bit_depth: usize,
+    luma: impl Fn(usize, usize) -> usize,
+) -> Frame<T> {
+    let mut frame = FrameBuilder::new(
+        width,
+        height,
+        ChromaSubsampling::Monochrome,
+        bit_depth as u8,
+    )
+    .build::<T>()
+    .unwrap();
+    let stride = frame.y_plane.geometry().stride();
+    let origin = frame.y_plane.geometry().data_origin();
+    let data = frame.y_plane.data_mut();
+    for y in 0..height {
+        for x in 0..width {
+            data[origin + y * stride + x] =
+                pixel_from_u16((luma(x * 64 / width, y * 36 / height) << (bit_depth - 8)) as u16);
+        }
     }
-    Arc::new(frame)
+    frame
 }
 
-/// Runs the detector over flat frames of the given luma values, feeding it
-/// the same frame sets as `detect_scene_changes`, and returns the keyframes.
-fn keyframes(mode: SceneDetectionSpeed, values: &[u8]) -> Vec<usize> {
-    let frames: Vec<_> = values.iter().map(|&v| flat_frame(v)).collect();
-    let mut detector = SceneChangeDetector::<u8>::new(
-        (64, 64),
+pub(super) fn scene(seed: u32) -> impl Fn(usize, usize) -> usize {
+    move |x, y| {
+        let mut hash = (x as u32 | ((y as u32) << 8) | (seed << 16)).wrapping_mul(0x9E37_79B1);
+        hash = (hash ^ (hash >> 15)).wrapping_mul(0x85EB_CA77);
+        60 + ((hash ^ (hash >> 13)) % 120) as usize
+    }
+}
+
+fn detector(lookahead_distance: usize) -> SceneChangeDetector<u8> {
+    SceneChangeDetector::new(
+        (1024, 576),
         8,
-        Rational32::new(30, 1),
-        ChromaSubsampling::Yuv420,
-        LOOKAHEAD,
-        mode,
-        0,
-        240,
-    );
-    let mut keyframes = vec![0];
-    for frameno in 1..frames.len() {
-        let end = (frameno + LOOKAHEAD + 1).min(frames.len());
-        let frame_set: Vec<_> = frames[frameno - 1..end].iter().collect();
-        if frame_set.len() < 2 {
-            break;
-        }
-        let previous_keyframe = *keyframes.last().unwrap();
+        Rational32::new(24, 1),
+        ChromaSubsampling::Monochrome,
+        lookahead_distance,
+        SceneDetectionSpeed::Standard,
+        1,
+        usize::MAX,
+    )
+}
+
+fn detect_cuts(frames: usize, luma: impl Fn(usize, usize, usize) -> usize) -> Vec<usize> {
+    detect_cuts_with(detector(5), frames, luma)
+}
+
+fn detect_cuts_with(
+    detector: SceneChangeDetector<u8>,
+    frames: usize,
+    luma: impl Fn(usize, usize, usize) -> usize,
+) -> Vec<usize> {
+    detect_cuts_with_window(detector, 5, frames, luma)
+}
+
+fn detect_cuts_with_window(
+    mut detector: SceneChangeDetector<u8>,
+    lookahead: usize,
+    frames: usize,
+    luma: impl Fn(usize, usize, usize) -> usize,
+) -> Vec<usize> {
+    let frames: Vec<_> = (0..frames)
+        .map(|n| Arc::new(frame::<u8>(1024, 576, 8, |x, y| luma(n, x, y))))
+        .collect();
+
+    let mut cuts = vec![0];
+    for n in 1..frames.len() {
+        let window: Vec<_> = frames[n - 1..].iter().take(lookahead + 2).collect();
         if detector
-            .analyze_next_frame(&frame_set, frameno, previous_keyframe)
+            .analyze_next_frame(&window, n, *cuts.last().unwrap())
             .0
         {
-            keyframes.push(frameno);
+            cuts.push(n);
         }
     }
-    keyframes
-}
-
-/// Two black frames, then `len` white frames, then black again.
-fn white_segment(len: usize) -> Vec<u8> {
-    let mut values = vec![0, 0];
-    values.extend(std::iter::repeat_n(255, len));
-    values.extend(std::iter::repeat_n(0, 12));
-    values
+    cuts
 }
 
 #[test]
-fn standard_cut_before_segment_longer_than_flash() {
-    // The segment ends exactly `LOOKAHEAD` frames after it starts, so it is
-    // longer than the maximum flash length and starts a new scene.
-    let kf = keyframes(SceneDetectionSpeed::Standard, &white_segment(LOOKAHEAD));
-    assert!(kf.contains(&2), "keyframes: {kf:?}");
+fn detects_a_cut_between_dark_scenes() {
+    let cuts = detect_cuts(30, |n, x, y| 16 + scene((n / 15) as u32)(x, y) / 5);
+    assert_eq!(cuts, [0, 15]);
 }
 
 #[test]
-fn standard_no_cut_before_flash() {
-    let kf = keyframes(SceneDetectionSpeed::Standard, &white_segment(LOOKAHEAD - 1));
-    assert!(!kf.contains(&2), "keyframes: {kf:?}");
+fn ignores_lights_going_out() {
+    let cuts = detect_cuts(30, |n, x, y| scene(1)(x, y) / (1 + n / 15));
+    assert_eq!(cuts, [0]);
 }
 
 #[test]
-fn standard_cut_before_long_segment() {
-    let kf = keyframes(SceneDetectionSpeed::Standard, &white_segment(LOOKAHEAD + 1));
-    assert!(kf.contains(&2), "keyframes: {kf:?}");
+fn ignores_the_end_of_a_pan() {
+    let cuts = detect_cuts(30, |n, x, y| scene(1)(x + n.min(15), y));
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn ignores_the_end_of_a_pan_without_flash_detection() {
+    let cuts = detect_cuts_with(detector(0), 30, |n, x, y| scene(1)(x + n.min(15), y));
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn ignores_the_end_of_a_short_pan_at_the_start() {
+    let cuts = detect_cuts(30, |n, x, y| scene(1)(x + n.min(3), y));
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn detects_an_early_cut_after_one_motion_sample() {
+    let cuts = detect_cuts(24, |n, x, y| match n {
+        0..=1 => scene(1)(x, y),
+        2 => scene(1)(x + 1, y),
+        _ => scene(2)(x, y),
+    });
+    assert_eq!(cuts, [0, 3]);
+}
+
+#[test]
+fn ignores_the_end_of_a_short_pan_after_a_pause() {
+    let cuts = detect_cuts(24, |n, x, y| {
+        let offset = n.saturating_sub(1).min(2);
+        scene(1)(x + offset, y)
+    });
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn detects_early_cuts_without_flash_detection() {
+    for cut in 1..=8 {
+        let cuts = detect_cuts_with(
+            detector(0),
+            20,
+            |n, x, y| {
+                if n < cut { 16 } else { scene(1)(x, y) }
+            },
+        );
+        assert_eq!(cuts, [0, cut]);
+    }
+}
+
+#[test]
+fn detects_a_cut_to_near_black_with_flicker() {
+    let cuts = detect_cuts(30, |n, x, y| match n {
+        0..15 => scene(1)(x, y),
+        15..17 => 17,
+        _ => 16,
+    });
+    assert_eq!(cuts, [0, 15]);
+}
+
+#[test]
+fn detects_a_cut_between_black_bars() {
+    for bar_luma in [16, 18, 20] {
+        let cuts = detect_cuts(30, |n, x, y| {
+            if (5..31).contains(&y) {
+                60 + scene((n / 15) as u32)(x, y) / 2
+            } else {
+                bar_luma
+            }
+        });
+        assert_eq!(cuts, [0, 15], "bar luma {bar_luma}");
+    }
+}
+
+#[test]
+fn dark_edge_texture_preserves_layout_through_a_light_change() {
+    let cuts = detect_cuts(30, |n, x, y| {
+        if (5..31).contains(&y) {
+            if n < 15 { 40 } else { 52 }
+        } else if x.is_multiple_of(2) {
+            16
+        } else if n < 15 {
+            18
+        } else {
+            19
+        }
+    });
+    assert_eq!(cuts, [0]);
+}
+
+#[test]
+fn detects_a_cut_between_nearly_flat_frames() {
+    let cuts = detect_cuts(30, |n, _, y| if n < 15 { 16 } else { 30 } + y / 4 % 2);
+    assert_eq!(cuts, [0, 15]);
+}
+
+#[test]
+fn detects_a_cut_with_a_blended_frame() {
+    let cuts = detect_cuts(30, |n, x, y| {
+        let (old, new) = (scene(1)(x, y), scene(2)(x, y));
+        match n {
+            0..15 => old,
+            15 => old.midpoint(new),
+            _ => new,
+        }
+    });
+    assert_eq!(cuts, [0, 16]);
+}
+
+#[test]
+fn detects_a_cut_from_motion_to_a_calm_scene() {
+    let score = |inter_cost, imp_block_cost, forward_adjusted_cost| ScenecutResult {
+        inter_cost,
+        imp_block_cost,
+        backward_adjusted_cost: 0.0,
+        forward_adjusted_cost,
+        threshold: 140.0,
+    };
+    let mut detector = detector(5);
+    detector.score_deque = [
+        vec![score(500.0, 8.0, 0.0); 5],
+        vec![score(1100.0, 70.0, 600.0)],
+        vec![score(1000.0, 20.0, 0.0); 5],
+    ]
+    .concat();
+    assert!(detector.adaptive_scenecut().0);
+
+    detector.score_deque[5].imp_block_cost = 20.0;
+    assert!(!detector.adaptive_scenecut().0);
+}
+
+#[test]
+fn detects_both_cuts_at_the_flash_boundary() {
+    let cuts = detect_cuts(19, |n, _, _| if (2..7).contains(&n) { 255 } else { 0 });
+    assert_eq!(cuts, [0, 2, 7]);
+}
+
+#[test]
+fn ignores_the_start_of_a_short_flash() {
+    let cuts = detect_cuts(18, |n, _, _| if (2..6).contains(&n) { 255 } else { 0 });
+    assert!(!cuts.contains(&2), "cuts: {cuts:?}");
+}
+
+#[test]
+fn detects_a_cut_before_a_longer_segment() {
+    let cuts = detect_cuts(20, |n, _, _| if (2..8).contains(&n) { 255 } else { 0 });
+    assert!(cuts.contains(&2), "cuts: {cuts:?}");
+}
+
+#[test]
+fn detects_hard_cuts_with_one_frame_lookahead() {
+    let cuts = detect_cuts_with_window(detector(1), 1, 36, |n, _, _| {
+        if (12..24).contains(&n) { 255 } else { 0 }
+    });
+    assert_eq!(cuts, [0, 12, 24]);
 }

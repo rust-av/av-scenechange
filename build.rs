@@ -84,6 +84,61 @@ fn build_nasm_files() {
     cc.compile("avscasm");
 }
 
+/// The aarch64 assembly uses GNU syntax, which MSVC's `cl.exe` can't
+/// assemble. Honor the `cc` override or its selected Clang driver before
+/// falling back to the "C++ Clang tools for Windows" component.
+#[cfg(feature = "asm")]
+fn msvc_assembler(build: &mut cc::Build) {
+    let target = env::var("TARGET").unwrap();
+    let cc_kind = if env::var("HOST").unwrap() == target {
+        "HOST_CC"
+    } else {
+        "TARGET_CC"
+    };
+    let cc_vars = [
+        format!("CC_{target}"),
+        format!("CC_{}", target.replace(['-', '.'], "_")),
+        cc_kind.to_owned(),
+        "CC".into(),
+    ];
+    for var in &cc_vars {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    // Match cc's first-present lookup: a blank override masks lower-priority ones.
+    if cc_vars
+        .iter()
+        .find_map(env::var_os)
+        .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+    {
+        return;
+    }
+
+    println!("cargo:rerun-if-env-changed=CC_PREFER_CLANG_CL_OVER_MSVC");
+    println!("cargo:rerun-if-env-changed=PATH");
+
+    // cc can infer the family from the executable name even if it is missing.
+    if let Ok(tool) = build.try_get_compiler()
+        && (tool.is_like_clang() || tool.is_like_clang_cl())
+        && std::process::Command::new(tool.path())
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    {
+        return;
+    }
+
+    match cc::windows_registry::find_tool(&target, "clang.exe") {
+        Some(clang) => {
+            build.compiler(clang.path());
+        }
+        None => panic!(
+            "Building the aarch64 assembly with MSVC needs clang. Install the \
+             \"C++ Clang tools for Windows\" component of Visual Studio, set CC \
+             to a clang executable, or disable the \"asm\" feature."
+        ),
+    }
+}
+
 #[cfg(feature = "asm")]
 fn build_neon_asm_files() {
     let mut config = "
@@ -118,7 +173,11 @@ fn build_neon_asm_files() {
 
     println!("cargo:rerun-if-changed=src/asm/arm");
 
-    cc::Build::new()
+    let mut build = cc::Build::new();
+    if env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc" {
+        msvc_assembler(&mut build);
+    }
+    build
         .files(asm_files)
         .include(".")
         .include(&out_dir)

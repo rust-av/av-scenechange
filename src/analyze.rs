@@ -22,18 +22,23 @@ mod fast;
 mod importance;
 mod inter;
 mod intra;
+mod similarity;
 mod standard;
 #[cfg(test)]
 mod tests;
 
 #[cfg(feature = "bench-internals")]
 pub use self::{
-    importance::estimate_importance_block_difference, inter::estimate_inter_costs,
+    importance::{estimate_importance_block_difference, importance_block_sums},
+    inter::estimate_inter_costs,
     intra::estimate_intra_costs,
 };
 
 /// Experiments have determined this to be an optimal threshold
 const IMP_BLOCK_DIFF_THRESHOLD: f64 = 7.0;
+
+/// Number of past frames a scenecut is compared against.
+const BACKWARD_FRAMES: usize = 5;
 
 /// Fast integer division where divisor is a nonzero power of 2
 pub(crate) fn fast_idiv(n: usize, d: NonZeroUsize) -> usize {
@@ -108,6 +113,10 @@ pub struct SceneChangeDetector<T: Pixel> {
     temp_plane: Option<Plane<T>>,
     /// Buffer for `FrameMEStats` for cost scenecut
     frame_me_stats_buffer: Option<RefMEStats>,
+    /// Importance block sums of the last frame.
+    block_sums: Vec<i64>,
+    /// Brightness layout of the last two frames, newest first.
+    brightness_history: [Vec<f64>; 2],
 
     /// Calculated intra costs for each input frame.
     /// These can be cached for reuse by advanced API users.
@@ -171,6 +180,8 @@ impl<T: Pixel> SceneChangeDetector<T> {
             resolution,
             temp_plane: None,
             frame_me_stats_buffer: None,
+            block_sums: Vec::new(),
+            brightness_history: Default::default(),
             intra_costs: None,
         }
     }
@@ -223,15 +234,11 @@ impl<T: Pixel> SceneChangeDetector<T> {
 
         // Initialization of score deque
         // based on frame set length
-        if self.deque_offset > 0
-            && frame_set.len() > self.deque_offset + 1
-            && self.score_deque.is_empty()
-        {
+        if self.score_deque.is_empty() {
+            if self.deque_offset == 0 || frame_set.len() <= self.deque_offset + 1 {
+                self.deque_offset = frame_set.len() - 2;
+            }
             self.initialize_score_deque(frame_set, input_frameno, self.deque_offset);
-        } else if self.score_deque.is_empty() {
-            self.initialize_score_deque(frame_set, input_frameno, frame_set.len() - 1);
-
-            self.deque_offset = frame_set.len() - 2;
         }
         // Running single frame comparison and adding it to deque
         // Decrease deque offset if there is no new frames
@@ -246,7 +253,17 @@ impl<T: Pixel> SceneChangeDetector<T> {
         }
 
         // Adaptive scenecut check
-        let (scenecut, score) = self.adaptive_scenecut();
+        let (mut scenecut, score) = self.adaptive_scenecut();
+        // An even startup history can include a pause and a pan. Check that
+        // an apparent cut in that window is more than a small translation.
+        if scenecut
+            && self.scene_detection_mode == SceneDetectionSpeed::Standard
+            && matches!(self.score_deque.len() - self.deque_offset - 1, 2 | 4)
+            && let [previous, current, ..] = frame_set
+            && similarity::is_small_translation(&previous.y_plane, &current.y_plane, self.bit_depth)
+        {
+            scenecut = false;
+        }
         let scenecut = self.handle_min_max_intervals(distance).unwrap_or(scenecut);
         debug!(
             "[SC-Detect] Frame {}: Raw={:5.1}  ImpBl={:5.1}  Bwd={:5.1}  Fwd={:5.1}  Th={:.1}  {}",
@@ -261,7 +278,11 @@ impl<T: Pixel> SceneChangeDetector<T> {
 
         // Keep score deque of 5 backward frames
         // and forward frames of length of lookahead offset
-        if self.score_deque.len() > 5 + self.lookahead_offset {
+        let forward_frames = match self.scene_detection_mode {
+            SceneDetectionSpeed::Standard => self.deque_offset,
+            _ => self.lookahead_offset,
+        };
+        if self.score_deque.len() > BACKWARD_FRAMES + forward_frames {
             self.score_deque.pop();
         }
 
@@ -337,10 +358,11 @@ impl<T: Pixel> SceneChangeDetector<T> {
                 result.backward_adjusted_cost = adjusted_cost;
             }
             if !self.score_deque.is_empty() {
-                // Leave out the frame at exactly deque_offset: a change that far
-                // ahead is longer than a flash, which adaptive_scenecut checks for
-                // ("scenecut before flash"). Adjusting by it would cancel that cut.
-                for i in 0..cmp::min(self.deque_offset.saturating_sub(1), self.score_deque.len()) {
+                // Exclude the far boundary so a full-length segment is not
+                // suppressed as a flash. Always update the nearest score:
+                // at distance one it is the only forward comparison we get.
+                let window = (self.deque_offset - 1).max(1);
+                for i in 0..cmp::min(window, self.score_deque.len()) {
                     let adjusted_cost = self.score_deque[i].inter_cost - result.inter_cost;
                     if i == 0 || adjusted_cost < self.score_deque[i].forward_adjusted_cost {
                         self.score_deque[i].forward_adjusted_cost = adjusted_cost;
@@ -377,6 +399,15 @@ impl<T: Pixel> SceneChangeDetector<T> {
         if !&self.score_deque[self.deque_offset..]
             .iter()
             .any(|result| result.imp_block_cost >= imp_block_threshold)
+        {
+            return (false, score);
+        }
+
+        // Constant motion keeps the inter cost high over several frames, while a cut
+        // also stands out from the frames before it in one of the two costs.
+        if self.scene_detection_mode == SceneDetectionSpeed::Standard
+            && score.inter_cost - self.previous_median(|result| result.inter_cost) < score.threshold
+            && score.imp_block_cost < 2.0 * self.previous_median(|result| result.imp_block_cost)
         {
             return (false, score);
         }
@@ -423,6 +454,22 @@ impl<T: Pixel> SceneChangeDetector<T> {
         }
 
         (cost >= score.threshold, score)
+    }
+
+    /// Median cost of up to five frames before the current one, or 0.0 if there
+    /// are none.
+    fn previous_median(&self, cost: impl Fn(&ScenecutResult) -> f64) -> f64 {
+        let mut costs: Vec<_> = self.score_deque[self.deque_offset + 1..]
+            .iter()
+            .map(cost)
+            .collect();
+        costs.sort_by(f64::total_cmp);
+        let middle = costs.len() / 2;
+        match costs.get(middle) {
+            None => 0.0,
+            Some(&upper) if costs.len().is_multiple_of(2) => costs[middle - 1].midpoint(upper),
+            Some(&median) => median,
+        }
     }
 }
 
