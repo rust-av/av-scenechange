@@ -358,7 +358,11 @@ impl<T: Pixel> SceneChangeDetector<T> {
                 result.backward_adjusted_cost = adjusted_cost;
             }
             if !self.score_deque.is_empty() {
-                for i in 0..cmp::min(self.deque_offset, self.score_deque.len()) {
+                // Exclude the far boundary so a full-length segment is not
+                // suppressed as a flash. Always update the nearest score:
+                // at distance one it is the only forward comparison we get.
+                let window = (self.deque_offset - 1).max(1);
+                for i in 0..cmp::min(window, self.score_deque.len()) {
                     let adjusted_cost = self.score_deque[i].inter_cost - result.inter_cost;
                     if i == 0 || adjusted_cost < self.score_deque[i].forward_adjusted_cost {
                         self.score_deque[i].forward_adjusted_cost = adjusted_cost;

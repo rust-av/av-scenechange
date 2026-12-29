@@ -221,3 +221,49 @@ fn detects_a_cut_from_motion_to_a_calm_scene() {
     detector.score_deque[5].imp_block_cost = 20.0;
     assert!(!detector.adaptive_scenecut().0);
 }
+
+#[test]
+fn detects_both_cuts_at_the_flash_boundary() {
+    let cuts = detect_cuts(19, |n, _, _| if (2..7).contains(&n) { 255 } else { 0 });
+    assert_eq!(cuts, [0, 2, 7]);
+}
+
+#[test]
+fn ignores_the_start_of_a_short_flash() {
+    let cuts = detect_cuts(18, |n, _, _| if (2..6).contains(&n) { 255 } else { 0 });
+    assert!(!cuts.contains(&2), "cuts: {cuts:?}");
+}
+
+#[test]
+fn detects_a_cut_before_a_longer_segment() {
+    let cuts = detect_cuts(20, |n, _, _| if (2..8).contains(&n) { 255 } else { 0 });
+    assert!(cuts.contains(&2), "cuts: {cuts:?}");
+}
+
+#[test]
+fn detects_hard_cuts_with_one_frame_lookahead() {
+    use std::io::Cursor;
+
+    use av_decoders::DecoderImpl;
+
+    use crate::{Decoder, DetectionOptions, detect_scene_changes};
+
+    // Exercise the public API so the detector sees the actual one-frame
+    // lookahead window, including the shorter window at end of input.
+    let mut clip = b"YUV4MPEG2 W64 H64 F30:1 Ip C420jpeg\n".to_vec();
+    for n in 0..36 {
+        clip.extend_from_slice(b"FRAME\n");
+        let luma = if (12..24).contains(&n) { 255 } else { 0 };
+        clip.extend_from_slice(&[luma; 64 * 64]);
+        clip.extend_from_slice(&[128; 2 * 32 * 32]);
+    }
+    let input = y4m::decode(Box::new(Cursor::new(clip)) as Box<dyn std::io::Read>).unwrap();
+    let mut decoder = Decoder::from_decoder_impl(DecoderImpl::Y4m(input)).unwrap();
+    let opts = DetectionOptions {
+        lookahead_distance: 1,
+        ..DetectionOptions::default()
+    };
+    let result = detect_scene_changes::<u8>(&mut decoder, opts, None, None, None).unwrap();
+    assert_eq!(result.frame_count, 36);
+    assert_eq!(result.scene_changes, [0, 12, 24]);
+}
