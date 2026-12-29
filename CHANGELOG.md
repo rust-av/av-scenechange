@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## Version 0.25.1
 
-- feat: find more cuts in dark and HDR video and report fewer false cuts on constant motion (standard speed)
+- fix: find more cuts in dark and HDR video and report fewer false cuts on constant motion (standard speed)
 - fix: intra costs no longer depend on the brightness of the frame
 - fix: find cuts in the first five frames with `--no-flash-detection`
 
